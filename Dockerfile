@@ -53,6 +53,10 @@ ENV NODE_ENV=production \
     MIGRATIONS_FOLDER=/app/src/db/migrations
 
 RUN apt-get update \
+  # Apply Debian security updates present in the bookworm archive so Trivy does
+  # not fail the runtime image on fixed HIGH/CRITICAL OS packages (util-linux,
+  # glibc, pam, shadow, zlib, zstd, etc.).
+  && apt-get upgrade -y --no-install-recommends \
   && apt-get install -y --no-install-recommends ca-certificates tini gosu \
   && rm -rf /var/lib/apt/lists/* \
   && groupadd --system --gid 1001 nodejs \
