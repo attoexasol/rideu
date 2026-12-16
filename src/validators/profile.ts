@@ -22,6 +22,15 @@ export const profileDeactivateSchema = z
   })
   .strict();
 
+/** Permanent account deletion confirmation (Apple 5.1.1(v)). */
+export const profileDeleteSchema = z
+  .object({
+    confirm: z.literal(true, {
+      errorMap: () => ({ message: 'confirm must be true' }),
+    }),
+  })
+  .strict();
+
 export const adminPassengerIdParamSchema = z
   .object({
     id: z.string().uuid('Invalid passenger id'),

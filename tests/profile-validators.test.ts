@@ -1,6 +1,7 @@
 import {
   profilePatchSchema,
   profileDeactivateSchema,
+  profileDeleteSchema,
 } from '../src/validators/profile';
 
 describe('profilePatchSchema', () => {
@@ -51,5 +52,14 @@ describe('profileDeactivateSchema', () => {
     expect(profileDeactivateSchema.safeParse({ confirm: true }).success).toBe(true);
     expect(profileDeactivateSchema.safeParse({ confirm: false }).success).toBe(false);
     expect(profileDeactivateSchema.safeParse({}).success).toBe(false);
+  });
+});
+
+describe('profileDeleteSchema', () => {
+  it('requires confirm true for permanent deletion', () => {
+    expect(profileDeleteSchema.safeParse({ confirm: true }).success).toBe(true);
+    expect(profileDeleteSchema.safeParse({ confirm: false }).success).toBe(false);
+    expect(profileDeleteSchema.safeParse({}).success).toBe(false);
+    expect(profileDeleteSchema.safeParse({ confirm: true, customerId: 'x' }).success).toBe(false);
   });
 });

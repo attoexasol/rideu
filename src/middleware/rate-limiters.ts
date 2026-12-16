@@ -148,6 +148,13 @@ export const profileDeactivateRateLimit = createRateLimiter({
   keyGenerator: keyByAccount,
 });
 
+/** Same budget as deactivate; permanent deletion is rare and must not be spammed. */
+export const profileDeleteRateLimit = createRateLimiter({
+  name: 'profile_delete',
+  bucket: rateLimitConfig.profileDeactivate,
+  keyGenerator: keyByAccount,
+});
+
 export function keyByAdmin(req: Request): string {
   const userId = (req as any).user?.userId || (req as any).user?.auth0Id;
   return userId ? `admin:${userId}` : keyByIp(req);

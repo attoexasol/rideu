@@ -1,6 +1,19 @@
 import { db } from '../db/connection';
-import { customers, customerPlaces } from '../db/schema';
-import { eq, and, desc, or, ilike, sql } from 'drizzle-orm';
+import {
+  customers,
+  customerPlaces,
+  bookingIdempotencyKeys,
+  bookings,
+  trips,
+  videoSessions,
+} from '../db/schema';
+import { eq, and, desc, or, ilike, sql, inArray, asc } from 'drizzle-orm';
+import {
+  ACCOUNT_STATUS_ACTIVE,
+  ACCOUNT_STATUS_DEACTIVATED,
+  ACCOUNT_STATUS_DELETED,
+  ACCOUNT_STATUS_PENDING_DELETION,
+} from '../services/accountStatus.service';
 
 const PLACE_TYPES = ['home', 'work', 'favorite', 'recent'] as const;
 export type CustomerPlaceType = (typeof PLACE_TYPES)[number];
@@ -189,6 +202,152 @@ export async function deleteCustomerPlace(customerId: string, placeId: string) {
     .where(and(eq(customerPlaces.id, placeId), eq(customerPlaces.customerId, customerId)))
     .returning();
   return result[0] ?? null;
+}
+
+/** Unique tombstone values so email/auth0 unique indexes stay satisfied after deletion. */
+export function buildDeletedCustomerTombstone(customerId: string) {
+  return {
+    auth0Id: `deleted|${customerId}`,
+    email: `deleted+${customerId}@deleted.invalid`,
+    name: 'Deleted User',
+    phoneCountryCode: null as string | null,
+    phoneNumber: null as string | null,
+    profileImageUrl: null as string | null,
+    status: ACCOUNT_STATUS_DELETED,
+    activeSessionId: null as string | null,
+    activeDeviceId: null as string | null,
+    activeDeviceInfo: null as string | null,
+    emailVerifiedAt: null as Date | null,
+    phoneVerifiedAt: null as Date | null,
+  };
+}
+
+/**
+ * Transition active/deactivated → pending_deletion only.
+ * Returns null if already pending/deleted or missing (race-safe).
+ */
+export async function markCustomerPendingDeletion(customerId: string) {
+  const [row] = await db
+    .update(customers)
+    .set({
+      status: ACCOUNT_STATUS_PENDING_DELETION,
+      activeSessionId: null,
+      activeDeviceId: null,
+      activeDeviceInfo: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(customers.id, customerId),
+        inArray(customers.status, [ACCOUNT_STATUS_ACTIVE, ACCOUNT_STATUS_DEACTIVATED])
+      )
+    )
+    .returning();
+  return row ?? null;
+}
+
+export async function listCustomersPendingDeletion(limit = 20) {
+  const safeLimit = Math.max(1, Math.min(limit, 100));
+  return db
+    .select({
+      id: customers.id,
+      auth0Id: customers.auth0Id,
+      profileImageUrl: customers.profileImageUrl,
+      status: customers.status,
+      updatedAt: customers.updatedAt,
+    })
+    .from(customers)
+    .where(eq(customers.status, ACCOUNT_STATUS_PENDING_DELETION))
+    .orderBy(asc(customers.updatedAt))
+    .limit(safeLimit);
+}
+
+export type FinalizePassengerDeletionResult =
+  | { outcome: 'deleted'; customer: typeof customers.$inferSelect }
+  | { outcome: 'already_deleted'; customer: typeof customers.$inferSelect }
+  | { outcome: 'skipped_busy_or_missing' };
+
+/**
+ * Permanently remove passenger-owned rows, scrub safe retained identifiers,
+ * and anonymize the customer tombstone.
+ *
+ * Race-safe: only one concurrent caller wins the `pending_deletion` → `deleted`
+ * update. Others observe `already_deleted` or `skipped_busy_or_missing`.
+ *
+ * Keeps the customers row so booking/payment FKs and RESTRICT children remain valid.
+ * Does NOT erase booking pickup/dropoff addresses (retention decision unresolved).
+ */
+export async function finalizePassengerAccountDeletion(
+  customerId: string
+): Promise<FinalizePassengerDeletionResult> {
+  return db.transaction(async (tx) => {
+    // Serialize concurrent finalize attempts for this customer.
+    await tx.execute(
+      sql`select id from customers where id = ${customerId}::uuid for update`
+    );
+
+    const [current] = await tx
+      .select()
+      .from(customers)
+      .where(eq(customers.id, customerId))
+      .limit(1);
+
+    if (!current) {
+      return { outcome: 'skipped_busy_or_missing' };
+    }
+    if (current.status === ACCOUNT_STATUS_DELETED) {
+      return { outcome: 'already_deleted', customer: current };
+    }
+    if (current.status !== ACCOUNT_STATUS_PENDING_DELETION) {
+      return { outcome: 'skipped_busy_or_missing' };
+    }
+
+    await tx.delete(customerPlaces).where(eq(customerPlaces.customerId, customerId));
+    await tx
+      .delete(bookingIdempotencyKeys)
+      .where(eq(bookingIdempotencyKeys.customerId, customerId));
+
+    // Safe retained-record scrub: share links and passenger tokens are not needed
+    // for financial ledgers, refunds, or driver trip integrity.
+    await tx
+      .update(bookings)
+      .set({ shareToken: null, updatedAt: new Date() })
+      .where(eq(bookings.customerId, customerId));
+    await tx
+      .update(trips)
+      .set({ passengerQrCode: null, updatedAt: new Date() })
+      .where(eq(trips.customerId, customerId));
+    await tx
+      .update(videoSessions)
+      .set({ passengerId: null, updatedAt: new Date() })
+      .where(eq(videoSessions.passengerId, customerId));
+
+    const tombstone = buildDeletedCustomerTombstone(customerId);
+    const [row] = await tx
+      .update(customers)
+      .set({
+        ...tombstone,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(eq(customers.id, customerId), eq(customers.status, ACCOUNT_STATUS_PENDING_DELETION))
+      )
+      .returning();
+
+    if (!row) {
+      const [again] = await tx
+        .select()
+        .from(customers)
+        .where(eq(customers.id, customerId))
+        .limit(1);
+      if (again?.status === ACCOUNT_STATUS_DELETED) {
+        return { outcome: 'already_deleted', customer: again };
+      }
+      return { outcome: 'skipped_busy_or_missing' };
+    }
+
+    return { outcome: 'deleted', customer: row };
+  });
 }
 
 export async function listCustomerPlaceSuggestions(customerId: string, limit = 15) {

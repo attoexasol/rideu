@@ -3,12 +3,17 @@ import { asyncHandler } from '../../../middleware/error-handler';
 import { requireAuth, extractUserInfo } from '../../../middleware/auth';
 import { requireCustomer } from '../../../middleware/rbac';
 import { validate } from '../../../validators';
-import { profileDeactivateSchema, profilePatchSchema } from '../../../validators/profile';
+import {
+  profileDeactivateSchema,
+  profileDeleteSchema,
+  profilePatchSchema,
+} from '../../../validators/profile';
 import { avatarUploadMiddleware, handleAvatarMulterError } from '../../../middleware/avatarUpload';
 import {
   profilePatchRateLimit,
   avatarUploadRateLimit,
   profileDeactivateRateLimit,
+  profileDeleteRateLimit,
 } from '../../../middleware/rate-limiters';
 import {
   getPassengerProfileHandler,
@@ -16,6 +21,7 @@ import {
   uploadPassengerAvatarHandler,
   deletePassengerAvatarHandler,
   deactivatePassengerHandler,
+  deletePassengerHandler,
 } from '../../../controllers/profile.controller';
 
 const router = express.Router();
@@ -45,6 +51,14 @@ router.post(
   profileDeactivateRateLimit,
   validate(profileDeactivateSchema),
   asyncHandler(deactivatePassengerHandler)
+);
+/** Permanent account deletion (Apple 5.1.1(v)). Soft-deactivate remains POST /deactivate. */
+router.delete(
+  '/',
+  ...passengerAuth,
+  profileDeleteRateLimit,
+  validate(profileDeleteSchema),
+  asyncHandler(deletePassengerHandler)
 );
 
 export default router;

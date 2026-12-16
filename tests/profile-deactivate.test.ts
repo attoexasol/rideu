@@ -104,14 +104,17 @@ describe('account deactivation preserves history', () => {
     expect(mockInvalidatePassengerPush).toHaveBeenCalledWith('cus-1');
   });
 
-  it('source does not hard-delete bookings or video sessions', () => {
+  it('deactivatePassengerAccount does not hard-delete bookings, video, or Auth0', () => {
     const src = fs.readFileSync(
       path.join(__dirname, '..', 'src/services/profile.service.ts'),
       'utf8'
     );
-    expect(src).not.toMatch(/delete\(bookings\)/);
-    expect(src).not.toMatch(/delete\(videoSessions\)/);
-    expect(src).not.toMatch(/auth0Management\.deleteUser/);
-    expect(src).toContain('ACCOUNT_STATUS_DEACTIVATED');
+    const start = src.indexOf('export async function deactivatePassengerAccount');
+    const end = src.indexOf('export interface PassengerAccountDeletionResult');
+    const deactivateFn = src.slice(start, end > start ? end : undefined);
+    expect(deactivateFn).not.toMatch(/delete\(bookings\)/);
+    expect(deactivateFn).not.toMatch(/delete\(videoSessions\)/);
+    expect(deactivateFn).not.toMatch(/auth0Management\.deleteUser/);
+    expect(deactivateFn).toContain('ACCOUNT_STATUS_DEACTIVATED');
   });
 });

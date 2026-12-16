@@ -10,16 +10,20 @@ import {
   clearCustomerSession,
   findCustomerById,
   listCustomersForAdmin,
+  markCustomerPendingDeletion,
   updateCustomerProfile,
 } from '../repositories/customer.repository';
+import { findActiveBookingByCustomer } from '../repositories/booking.repository';
 import { invalidateDriverPushTargets } from './driverPushToken.service';
 import { invalidatePassengerPushTargets } from './passengerPushToken.service';
 import { endDuty, driverHasActiveRide, DutyError } from './duty.service';
 import { realtimeCache } from '../config/redis';
 import {
   ACCOUNT_STATUS_DEACTIVATED,
+  ACCOUNT_STATUS_DELETED,
   assertAccountActive,
   isDeactivatedAccount,
+  isDeletedOrPendingDeletion,
 } from './accountStatus.service';
 import {
   AvatarRole,
@@ -27,6 +31,10 @@ import {
   deleteManagedAvatar,
   storeAvatar,
 } from './avatar-storage.service';
+import {
+  completePendingPassengerDeletion,
+  PassengerDeletionCompletionError,
+} from './passengerAccountDeletion.service';
 import type { ProfilePatchInput, ProfilePhoneInput } from '../validators/profile';
 import type { Customer } from '../db/schema/customers';
 import type { Driver } from '../db/schema/drivers';
@@ -411,6 +419,14 @@ export async function deactivatePassengerAccount(
     throw new ProfileError('NOT_FOUND', 'Customer not found', 404);
   }
 
+  if (isDeletedOrPendingDeletion(customer.status)) {
+    throw new ProfileError(
+      'ACCOUNT_DELETED',
+      'This account has been deleted and cannot be deactivated',
+      410
+    );
+  }
+
   await updateCustomerProfile(customerId, { status: ACCOUNT_STATUS_DEACTIVATED });
   await clearCustomerSession(customerId);
   await sessionUtils.deleteAllForUser(customerId);
@@ -429,6 +445,81 @@ export async function deactivatePassengerAccount(
 
   logProfile('profile.deactivated', 'customer', customerId, ['accountStatus']);
   return { accountStatus: ACCOUNT_STATUS_DEACTIVATED };
+}
+
+export interface PassengerAccountDeletionResult {
+  accountStatus: typeof ACCOUNT_STATUS_DELETED;
+  deleted: true;
+}
+
+/**
+ * Permanently delete a passenger account for Apple App Store Guideline 5.1.1(v).
+ *
+ * - Blocks while an ongoing booking exists.
+ * - Marks pending_deletion immediately so login cannot restore access.
+ * - Completes Auth0 + DB cleanup via shared completion path (also used by recovery poller).
+ * - Does not require a later passenger login/JWT to finish stranded deletions.
+ */
+export async function deletePassengerAccount(
+  customerId: string
+): Promise<PassengerAccountDeletionResult> {
+  const customer = await findCustomerById(customerId);
+  if (!customer) {
+    throw new ProfileError('NOT_FOUND', 'Customer not found', 404);
+  }
+
+  if (customer.status === ACCOUNT_STATUS_DELETED) {
+    logProfile('profile.deletion_idempotent', 'customer', customerId, ['accountStatus']);
+    return { accountStatus: ACCOUNT_STATUS_DELETED, deleted: true };
+  }
+
+  const ongoing = await findActiveBookingByCustomer(customerId);
+  if (ongoing) {
+    throw new ProfileError(
+      'ACTIVE_BOOKING_EXISTS',
+      'Complete or cancel your active booking before deleting your account',
+      409
+    );
+  }
+
+  if (!auth0Management.isConfigured()) {
+    throw new ProfileError(
+      'AUTH0_ERROR',
+      'Auth0 Management API is not configured; account deletion cannot complete',
+      503
+    );
+  }
+
+  if (!isDeletedOrPendingDeletion(customer.status)) {
+    const marked = await markCustomerPendingDeletion(customerId);
+    if (marked) {
+      await sessionUtils.deleteAllForUser(customerId);
+      try {
+        await invalidatePassengerPushTargets(customerId);
+      } catch (error) {
+        logger.warn({
+          event: 'passenger.push.failed',
+          customerId,
+          pushAttempted: false,
+          pushSent: false,
+          pushFailureCode: 'ISOLATED_EXCEPTION',
+          message: error instanceof Error ? error.message : 'unknown',
+        });
+      }
+      logProfile('profile.deletion_pending', 'customer', customerId, ['accountStatus']);
+    }
+  }
+
+  try {
+    const result = await completePendingPassengerDeletion(customerId);
+    logProfile('profile.deleted', 'customer', customerId, ['accountStatus']);
+    return result;
+  } catch (error) {
+    if (error instanceof PassengerDeletionCompletionError) {
+      throw new ProfileError(error.code, error.message, error.statusCode);
+    }
+    throw error;
+  }
 }
 
 export function mapAdminPassenger(row: {

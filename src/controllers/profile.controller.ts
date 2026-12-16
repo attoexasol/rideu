@@ -7,6 +7,7 @@ import {
   ProfileError,
   deactivateDriverAccount,
   deactivatePassengerAccount,
+  deletePassengerAccount,
   getAdminPassenger,
   getDriverProfile,
   getPassengerProfile,
@@ -149,6 +150,21 @@ export async function deactivatePassengerHandler(req: Request, res: Response) {
   if (!customerId) return sendError(res, 'NOT_FOUND', 'Customer not found', 404);
   try {
     const data = await deactivatePassengerAccount(customerId);
+    return sendSuccess(res, data);
+  } catch (error) {
+    return handleProfileError(res, error);
+  }
+}
+
+/**
+ * Permanent passenger account deletion (Apple 5.1.1(v)).
+ * Identity always comes from the authenticated JWT — never from the request body.
+ */
+export async function deletePassengerHandler(req: Request, res: Response) {
+  const customerId = resolveSelfCustomerId(req);
+  if (!customerId) return sendError(res, 'NOT_FOUND', 'Customer not found', 404);
+  try {
+    const data = await deletePassengerAccount(customerId);
     return sendSuccess(res, data);
   } catch (error) {
     return handleProfileError(res, error);

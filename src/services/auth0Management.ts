@@ -457,7 +457,8 @@ class Auth0ManagementService {
   }
 
   /**
-   * Delete user from Auth0
+   * Delete user from Auth0.
+   * HTTP 404 is treated as success (already deleted) for idempotent account deletion.
    */
   async deleteUser(auth0UserId: string): Promise<void> {
     const token = await this.getManagementToken();
@@ -471,6 +472,9 @@ class Auth0ManagementService {
       });
     } catch (error) {
       const axiosError = error as AxiosError<Auth0ErrorResponse>;
+      if (axiosError.response?.status === 404) {
+        return;
+      }
       console.error('Failed to delete user from Auth0:', axiosError.response?.data);
       throw new Error('Failed to delete user from Auth0');
     }

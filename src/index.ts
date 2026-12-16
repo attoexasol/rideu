@@ -11,6 +11,10 @@ import { setupWebSocketServer } from './websocket/server';
 import { setupBookingEventSubscriber } from './services/bookingNotify.service';
 import { processExpiredOffers } from './services/dispatch.service';
 import { startVehicleExchangeExpirationPoller } from './services/vehicleExchangeExpiration.service';
+import {
+  startPassengerAccountDeletionRecoveryPoller,
+  stopPassengerAccountDeletionRecoveryPoller,
+} from './services/passengerAccountDeletion.service';
 import { requestLogger } from './middleware/logger';
 import { passengerLocationTiming } from './middleware/passenger-location-timing';
 import { errorHandler, notFoundHandler } from './middleware/error-handler';
@@ -63,6 +67,7 @@ try {
 let inactivityCheckerInterval: NodeJS.Timeout;
 let offerExpirationInterval: NodeJS.Timeout;
 let vehicleExchangeExpirationInterval: NodeJS.Timeout;
+let passengerDeletionRecoveryInterval: NodeJS.Timeout;
 try {
   inactivityCheckerInterval = startInactivityChecker();
   offerExpirationInterval = setInterval(() => {
@@ -71,6 +76,7 @@ try {
     );
   }, 15_000);
   vehicleExchangeExpirationInterval = startVehicleExchangeExpirationPoller();
+  passengerDeletionRecoveryInterval = startPassengerAccountDeletionRecoveryPoller();
   startRideVideoBackgroundJobs();
 } catch (error) {
   console.error('⚠️  Failed to start inactivity checker:', error);
@@ -210,6 +216,10 @@ async function gracefulShutdown(signal: string) {
   if (vehicleExchangeExpirationInterval) {
     clearInterval(vehicleExchangeExpirationInterval);
     console.log('Vehicle exchange expiration checker stopped');
+  }
+  if (passengerDeletionRecoveryInterval) {
+    stopPassengerAccountDeletionRecoveryPoller();
+    console.log('Passenger account deletion recovery stopped');
   }
   stopRideVideoBackgroundJobs();
   httpServer.close(async () => {
